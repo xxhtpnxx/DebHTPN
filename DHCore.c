@@ -61,6 +61,36 @@ int dh_version_compare(const char *a, const char *b) {
     return r ? r : part_compare(ra, lra, rb, lrb);
 }
 
+void dh_restore_tilde(char *v) {
+    static const char *const words[] = {"alpha", "beta", "rc", "pre", "dev"};
+    for (; *v; v++) {
+        if (*v != '.') continue;
+        for (size_t i = 0; i < sizeof(words) / sizeof(words[0]); i++) {
+            if (!strncmp(v + 1, words[i], strlen(words[i]))) *v = '~';
+        }
+    }
+}
+
+static int same_file_version(const char *a, const char *b) {
+    for (; *a && *b; a++, b++) {
+        int ca = isalnum((unsigned char)*a) || *a == '-' ? *a : '.';
+        int cb = isalnum((unsigned char)*b) || *b == '-' ? *b : '.';
+        if (ca != cb) return 0;
+    }
+    return *a == *b;
+}
+
+int dh_release_compare(const char *release, const char *installed) {
+    char a[256], b[256];
+    if (same_file_version(release, installed)) return 0;
+    if (strlen(release) >= sizeof(a) || strlen(installed) >= sizeof(b)) return dh_version_compare(release, installed);
+    strcpy(a, release);
+    strcpy(b, installed);
+    dh_restore_tilde(a);
+    dh_restore_tilde(b);
+    return dh_version_compare(a, b);
+}
+
 static int copy_range(char *dst, const char *src, size_t len, size_t cap) {
     if (len == 0 || len >= cap) return 0;
     memcpy(dst, src, len);

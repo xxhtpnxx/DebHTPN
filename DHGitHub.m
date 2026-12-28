@@ -12,7 +12,7 @@ static id DHKind(id value, Class cls) {
 @implementation DHPackage
 - (DHState)state {
     if (!self.installedVersion) return DHStateNotInstalled;
-    return dh_version_compare(self.version.UTF8String, self.installedVersion.UTF8String) > 0
+    return dh_release_compare(self.version.UTF8String, self.installedVersion.UTF8String) > 0
         ? DHStateUpdate : DHStateCurrent;
 }
 @end
@@ -236,6 +236,7 @@ static id DHKind(id value, Class cls) {
             if (!name || !url || !dh_parse_deb_name(name.UTF8String, pkg, ver, arch, 256)) continue;
             if (strcmp(arch, "iphoneos-arm64") != 0) continue; // chi lay ban rootless
             found = YES;
+            dh_restore_tilde(ver);
             DHPackage *old = newest[@(pkg)];
             if (old && dh_version_compare(ver, old.version.UTF8String) <= 0) continue;
             DHPackage *package = [DHPackage new];
