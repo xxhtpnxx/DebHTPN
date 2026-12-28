@@ -13,31 +13,39 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-latest
+    # App chỉ có arm64 nên build được trên Linux, không phải chờ máy macOS.
+    runs-on: ubuntu-latest
     env:
       THEOS: ${{ github.workspace }}/.theos-sdk
     steps:
       - uses: actions/checkout@v4
 
       - name: Cài công cụ
-        run: brew install ldid dpkg make xz
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq rsync xz-utils fakeroot libplist-utils
 
       - name: Cache Theos
         id: cache
         uses: actions/cache@v4
         with:
           path: .theos-sdk
-          key: theos-${{ runner.os }}-v1
+          key: theos-${{ runner.os }}-v2
 
       - name: Tải Theos
         if: steps.cache.outputs.cache-hit != 'true'
-        run: git clone --depth 1 --recursive --shallow-submodules https://github.com/theos/theos.git "$THEOS"
+        run: |
+          set -eo pipefail
+          git clone --depth 1 --recursive --shallow-submodules https://github.com/theos/theos.git "$THEOS"
+          mkdir -p "$THEOS/toolchain"
+          curl -fsSL https://github.com/L1ghtmann/llvm-project/releases/latest/download/iOSToolchain-x86_64.tar.xz | tar -xJ -C "$THEOS/toolchain"
+          git clone -q --depth 1 --filter=blob:none --sparse https://github.com/theos/sdks.git /tmp/sdks
+          git -C /tmp/sdks sparse-checkout set iPhoneOS16.5.sdk
+          mv /tmp/sdks/iPhoneOS16.5.sdk "$THEOS/sdks/"
 
       # Mỗi lần build có số riêng (1.0.0-12) để DebHTPN nhận ra bản mới.
       - name: Build
         run: |
           VERSION="$(sed -n 's/^Version: *//p' control | tr -d '\r')-${GITHUB_RUN_NUMBER}"
-          "$(brew --prefix make)/libexec/gnubin/make" package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless PACKAGE_VERSION="$VERSION"
+          make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless PACKAGE_VERSION="$VERSION"
           ls -l packages
 
       - name: Đưa deb lên Release
