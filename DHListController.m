@@ -158,6 +158,8 @@
                                             handler:^(UIAlertAction *action) {
         UIActivityViewController *share = [[UIActivityViewController alloc] initWithActivityItems:@[file]
                                                                             applicationActivities:nil];
+        // Icon AirDrop tung lam app vang khi GPU khong khoi tao duoc.
+        share.excludedActivityTypes = @[UIActivityTypeAirDrop];
         share.popoverPresentationController.sourceView = self.view;
         [self presentViewController:share animated:YES completion:nil];
     }]];
