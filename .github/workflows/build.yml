@@ -1,0 +1,50 @@
+name: Build deb
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+
+jobs:
+  build:
+    runs-on: macos-latest
+    env:
+      THEOS: ${{ github.workspace }}/.theos-sdk
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cài công cụ
+        run: brew install ldid dpkg make xz
+
+      - name: Cache Theos
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: .theos-sdk
+          key: theos-${{ runner.os }}-v1
+
+      - name: Tải Theos
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: git clone --depth 1 --recursive --shallow-submodules https://github.com/theos/theos.git "$THEOS"
+
+      # Mỗi lần build có số riêng (1.0.0-12) để DebHTPN nhận ra bản mới.
+      - name: Build
+        run: |
+          VERSION="$(sed -n 's/^Version: *//p' control | tr -d '\r')-${GITHUB_RUN_NUMBER}"
+          "$(brew --prefix make)/libexec/gnubin/make" package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless PACKAGE_VERSION="$VERSION"
+          ls -l packages
+
+      - name: Đưa deb lên Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "build-${GITHUB_RUN_NUMBER}" packages/*.deb \
+            --target "$GITHUB_SHA" \
+            --title "Build ${GITHUB_RUN_NUMBER}" \
+            --notes "Tự động build từ ${GITHUB_SHA::7}"

@@ -1,0 +1,9 @@
+Package: com.htpn.debhtpn
+Name: DebHTPN
+Version: 1.0.0
+Architecture: iphoneos-arm
+Description: Kiem tra ban build moi tren GitHub Releases, tai deb va mo bang Sileo hoac Filza.
+Maintainer: HTPN
+Author: HTPN
+Section: Utilities
+Depends: firmware (>= 15.0)
