@@ -12,7 +12,8 @@ typedef NS_ENUM(NSInteger, DHState) {
 @property (nonatomic, copy) NSString *version;
 @property (nonatomic, copy) NSString *installedVersion; // nil neu chua cai
 @property (nonatomic, copy) NSString *fileName;
-@property (nonatomic, copy) NSString *assetURL;
+@property (nonatomic, copy) NSString *assetURL;   // qua API, dung khi co token
+@property (nonatomic, copy) NSString *browserURL; // link cong khai, khong ton luot goi API
 @property (nonatomic, copy) NSString *digest; // "sha256:..." hoac nil
 @property (nonatomic, assign) long long size;
 @property (nonatomic, readonly) DHState state;
@@ -21,7 +22,9 @@ typedef NS_ENUM(NSInteger, DHState) {
 @interface DHGitHub : NSObject
 + (instancetype)shared;
 // Cac completion deu chay tren main queue.
+// force = NO: ket qua duoi 15 phut thi dung lai, khong goi GitHub.
 - (void)checkRepos:(NSArray<NSString *> *)repos
+             force:(BOOL)force
         completion:(void (^)(NSArray<DHPackage *> *packages, NSArray<NSString *> *errors))completion;
 - (void)download:(DHPackage *)package
       completion:(void (^)(NSURL *file, NSString *error))completion;

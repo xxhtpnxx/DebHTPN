@@ -26,7 +26,7 @@
                                         action:@selector(openSettings)];
     self.navigationItem.rightBarButtonItem.accessibilityLabel = @"Cài đặt";
     self.refreshControl = [UIRefreshControl new];
-    [self.refreshControl addTarget:self action:@selector(check) forControlEvents:UIControlEventValueChanged];
+    [self.refreshControl addTarget:self action:@selector(forceCheck) forControlEvents:UIControlEventValueChanged];
     // Mo lai app (vi du vua cai xong trong Sileo) thi kiem tra lai.
     [[NSNotificationCenter defaultCenter] addObserver:self
                                              selector:@selector(check)
@@ -42,14 +42,22 @@
     [self.navigationController pushViewController:settings animated:YES];
 }
 
+- (void)forceCheck {
+    [self checkForcing:YES];
+}
+
 - (void)check {
+    [self checkForcing:NO];
+}
+
+- (void)checkForcing:(BOOL)force {
     if (self.checking) {
         self.checkAgain = YES;
         return;
     }
     self.checking = YES;
     [self.tableView reloadData];
-    [[DHGitHub shared] checkRepos:[DHStore repos] completion:^(NSArray<DHPackage *> *packages, NSArray<NSString *> *errors) {
+    [[DHGitHub shared] checkRepos:[DHStore repos] force:force completion:^(NSArray<DHPackage *> *packages, NSArray<NSString *> *errors) {
         self.checking = NO;
         self.packages = packages;
         self.errors = errors;

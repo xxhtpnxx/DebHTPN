@@ -3,6 +3,8 @@
 #import <CommonCrypto/CommonDigest.h>
 #include "DHCore.h"
 
+static NSString *const kCacheFile = @"/var/mobile/Library/Caches/com.htpn.debhtpn/releases.plist";
+
 static id DHKind(id value, Class cls) {
     return [value isKindOfClass:cls] ? value : nil;
 }
@@ -17,6 +19,9 @@ static id DHKind(id value, Class cls) {
 
 @interface DHGitHub () <NSURLSessionTaskDelegate>
 @property (nonatomic, strong) NSURLSession *session;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSDictionary *> *cache; // repo -> data, time, etag
+@property (nonatomic, strong) NSDate *limitedUntil;
+@property (nonatomic, copy) NSString *limitedToken;
 @end
 
 @implementation DHGitHub
@@ -32,6 +37,8 @@ static id DHKind(id value, Class cls) {
     if ((self = [super init])) {
         NSURLSessionConfiguration *config = [NSURLSessionConfiguration ephemeralSessionConfiguration];
         config.timeoutIntervalForRequest = 30;
+        config.URLCache = nil;
+        _cache = [NSMutableDictionary dictionaryWithContentsOfFile:kCacheFile] ?: [NSMutableDictionary dictionary];
         _session = [NSURLSession sessionWithConfiguration:config
                                                  delegate:self
                                             delegateQueue:[NSOperationQueue mainQueue]];
@@ -74,7 +81,7 @@ static id DHKind(id value, Class cls) {
         case 200: return nil;
         case 401: return @"Token GitHub sai hoặc đã hết hạn";
         case 403:
-        case 429: return @"GitHub từ chối: hết lượt gọi hoặc token thiếu quyền. Thử lại sau hoặc kiểm tra token";
+        case 429: return @"GitHub từ chối, kiểm tra lại quyền của token";
         case 404: return @"Không thấy repo. Nếu repo private thì cần token";
         default: return [NSString stringWithFormat:@"GitHub trả về lỗi %ld", (long)code];
     }
@@ -91,36 +98,113 @@ static id DHKind(id value, Class cls) {
     return nil;
 }
 
+#pragma mark - Luot goi va bo nho dem
+
+// Tra ve YES neu GitHub bao het luot, dong thoi ghi lai gio duoc goi tiep.
+- (BOOL)noteLimitFrom:(NSURLResponse *)response {
+    NSHTTPURLResponse *http = (NSHTTPURLResponse *)response;
+    if (![http isKindOfClass:[NSHTTPURLResponse class]]) return NO;
+    if (http.statusCode != 403 && http.statusCode != 429) return NO;
+    NSString *retry = [http valueForHTTPHeaderField:@"Retry-After"];
+    if (retry.doubleValue > 0) {
+        self.limitedUntil = [NSDate dateWithTimeIntervalSinceNow:retry.doubleValue];
+    } else if ([[http valueForHTTPHeaderField:@"X-RateLimit-Remaining"] isEqualToString:@"0"]) {
+        double reset = [http valueForHTTPHeaderField:@"X-RateLimit-Reset"].doubleValue;
+        self.limitedUntil = [NSDate dateWithTimeIntervalSince1970:reset];
+    } else {
+        return NO;
+    }
+    self.limitedToken = [DHStore token] ?: @"";
+    return YES;
+}
+
+- (BOOL)isLimited {
+    return self.limitedUntil.timeIntervalSinceNow > 0 && [self.limitedToken isEqualToString:[DHStore token] ?: @""];
+}
+
+- (NSString *)limitMessage {
+    NSDateFormatter *formatter = [NSDateFormatter new];
+    formatter.dateFormat = @"HH:mm";
+    NSString *hint = [DHStore token].length ? @"" : @" Muốn hết bị giới hạn thì nhập token trong Cài đặt.";
+    return [NSString stringWithFormat:@"GitHub hết lượt gọi, thử lại sau %@.%@",
+            [formatter stringFromDate:self.limitedUntil], hint];
+}
+
+- (void)saveCache {
+    [[NSFileManager defaultManager] createDirectoryAtPath:kCacheFile.stringByDeletingLastPathComponent
+                              withIntermediateDirectories:YES attributes:nil error:nil];
+    [self.cache writeToFile:kCacheFile atomically:YES];
+}
+
+- (NSArray *)releasesInData:(NSData *)data {
+    return data ? DHKind([NSJSONSerialization JSONObjectWithData:data options:0 error:nil], [NSArray class]) : nil;
+}
+
 - (void)checkRepos:(NSArray<NSString *> *)repos
+             force:(BOOL)force
         completion:(void (^)(NSArray<DHPackage *> *, NSArray<NSString *> *))completion {
     NSMutableDictionary<NSString *, DHPackage *> *newest = [NSMutableDictionary dictionary];
     NSMutableArray<NSString *> *errors = [NSMutableArray array];
     dispatch_group_t group = dispatch_group_create();
+    __block BOOL limited = NO;
+
+    void (^use)(NSString *, NSArray *) = ^(NSString *repo, NSArray *releases) {
+        if (![self collectFrom:releases repo:repo into:newest]) {
+            [errors addObject:[NSString stringWithFormat:@"%@: chưa có Release nào chứa deb rootless", repo]];
+        }
+    };
 
     for (NSString *repo in repos) {
+        NSDictionary *entry = DHKind(self.cache[repo], [NSDictionary class]);
+        NSArray *cached = [self releasesInData:DHKind(entry[@"data"], [NSData class])];
+        NSTimeInterval age = -[DHKind(entry[@"time"], [NSDate class]) timeIntervalSinceNow];
+        if (cached && age >= 0 && age < (force ? 20 : 900)) {
+            use(repo, cached);
+            continue;
+        }
+        if ([self isLimited]) {
+            limited = YES;
+            if (cached) use(repo, cached);
+            continue;
+        }
         NSString *address = [NSString stringWithFormat:@"https://api.github.com/repos/%@/releases?per_page=30", repo];
         NSURL *url = [NSURL URLWithString:address];
         if (!url) continue;
+        NSMutableURLRequest *request = [[self requestForURL:url accept:@"application/vnd.github+json"] mutableCopy];
+        if (cached && entry[@"etag"]) [request setValue:entry[@"etag"] forHTTPHeaderField:@"If-None-Match"];
+
         dispatch_group_enter(group);
-        [[self.session dataTaskWithRequest:[self requestForURL:url accept:@"application/vnd.github+json"]
+        [[self.session dataTaskWithRequest:request
                          completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
-            NSString *problem = [self errorForResponse:response error:error];
+            NSHTTPURLResponse *http = (NSHTTPURLResponse *)response;
             NSArray *releases = nil;
-            if (!problem) {
-                releases = DHKind([NSJSONSerialization JSONObjectWithData:data ?: [NSData data] options:0 error:nil],
-                                  [NSArray class]);
-                if (!releases) problem = @"Dữ liệu GitHub trả về không đọc được";
-            }
-            if (problem) {
+            if (!error && http.statusCode == 304 && cached) {
+                releases = cached;
+                NSMutableDictionary *fresh = [entry mutableCopy];
+                fresh[@"time"] = [NSDate date];
+                self.cache[repo] = fresh;
+            } else if (!error && http.statusCode == 200 && (releases = [self releasesInData:data])) {
+                NSMutableDictionary *fresh = [@{@"data": data, @"time": [NSDate date]} mutableCopy];
+                NSString *etag = [http valueForHTTPHeaderField:@"ETag"];
+                if (etag) fresh[@"etag"] = etag;
+                self.cache[repo] = fresh;
+            } else if (!error && [self noteLimitFrom:response]) {
+                limited = YES;
+            } else {
+                NSString *problem = [self errorForResponse:response error:error] ?: @"Dữ liệu GitHub trả về không đọc được";
                 [errors addObject:[NSString stringWithFormat:@"%@: %@", repo, problem]];
-            } else if (![self collectFrom:releases repo:repo into:newest]) {
-                [errors addObject:[NSString stringWithFormat:@"%@: chưa có Release nào chứa deb rootless", repo]];
             }
+            if (releases ?: cached) use(repo, releases ?: cached);
             dispatch_group_leave(group);
         }] resume];
     }
 
     dispatch_group_notify(group, dispatch_get_main_queue(), ^{
+        for (NSString *repo in self.cache.allKeys) {
+            if (![repos containsObject:repo]) [self.cache removeObjectForKey:repo];
+        }
+        [self saveCache];
+        if (limited) [errors insertObject:[self limitMessage] atIndex:0];
         NSString *status = [DHGitHub dpkgStatus];
         if (!status) [errors addObject:@"Không đọc được danh sách gói đã cài (dpkg status)"];
         char version[256];
@@ -160,6 +244,7 @@ static id DHKind(id value, Class cls) {
             package.version = @(ver);
             package.fileName = name.lastPathComponent;
             package.assetURL = url;
+            package.browserURL = DHKind(asset[@"browser_download_url"], [NSString class]);
             package.digest = DHKind(asset[@"digest"], [NSString class]);
             package.size = [DHKind(asset[@"size"], [NSNumber class]) longLongValue];
             newest[package.identifier] = package;
@@ -169,8 +254,9 @@ static id DHKind(id value, Class cls) {
 }
 
 - (void)download:(DHPackage *)package completion:(void (^)(NSURL *, NSString *))completion {
-    NSURL *url = [NSURL URLWithString:package.assetURL];
-    if (![url.scheme isEqualToString:@"https"] || ![url.host isEqualToString:@"api.github.com"]) {
+    BOOL useAPI = [DHStore token].length > 0 || !package.browserURL;
+    NSURL *url = [NSURL URLWithString:useAPI ? package.assetURL : package.browserURL];
+    if (![url.scheme isEqualToString:@"https"] || ![@[@"api.github.com", @"github.com"] containsObject:url.host ?: @""]) {
         completion(nil, @"Địa chỉ tải không hợp lệ");
         return;
     }
