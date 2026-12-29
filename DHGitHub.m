@@ -221,6 +221,109 @@ static id DHKind(id value, Class cls) {
     });
 }
 
+#pragma mark - Tim repo
+
+- (void)listRepos:(NSString *)base
+             page:(NSInteger)page
+             into:(NSMutableArray<NSDictionary *> *)all
+       completion:(void (^)(NSString *error))completion {
+    NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"%@&per_page=100&page=%ld", base, (long)page]];
+    [[self.session dataTaskWithRequest:[self requestForURL:url accept:@"application/vnd.github+json"]
+                     completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        if (!error && [self noteLimitFrom:response]) {
+            completion([self limitMessage]);
+            return;
+        }
+        NSString *problem = [self errorForResponse:response error:error];
+        NSArray *list = problem ? nil : [self releasesInData:data];
+        if (!list) {
+            BOOL missing = !error && [(NSHTTPURLResponse *)response statusCode] == 404;
+            completion(missing ? @"Không thấy tài khoản GitHub này" : problem ?: @"Dữ liệu GitHub trả về không đọc được");
+            return;
+        }
+        for (id item in list) {
+            if (DHKind(item, [NSDictionary class])) [all addObject:item];
+        }
+        if (list.count == 100 && page < 10) [self listRepos:base page:page + 1 into:all completion:completion];
+        else completion(nil);
+    }] resume];
+}
+
+- (void)scanOwner:(NSString *)owner
+             skip:(NSArray<NSString *> *)skip
+       completion:(void (^)(NSArray<NSString *> *, NSUInteger, NSString *))completion {
+    if ([self isLimited]) {
+        completion(nil, 0, [self limitMessage]);
+        return;
+    }
+    NSMutableArray<NSDictionary *> *all = [NSMutableArray array];
+    NSString *publicList = [NSString stringWithFormat:@"https://api.github.com/users/%@/repos?type=owner", owner];
+    [self listRepos:publicList page:1 into:all completion:^(NSString *error) {
+        if (error) {
+            completion(nil, 0, error);
+            return;
+        }
+        if (![DHStore token].length) {
+            [self findDebsIn:all owner:owner skip:skip completion:completion];
+            return;
+        }
+        // Co token thi them duoc repo private. Loi o buoc nay khong sao, da co danh sach public.
+        [self listRepos:@"https://api.github.com/user/repos?affiliation=owner" page:1 into:all completion:^(NSString *ignored) {
+            [self findDebsIn:all owner:owner skip:skip completion:completion];
+        }];
+    }];
+}
+
+- (void)findDebsIn:(NSArray<NSDictionary *> *)all
+             owner:(NSString *)owner
+              skip:(NSArray<NSString *> *)skip
+        completion:(void (^)(NSArray<NSString *> *, NSUInteger, NSString *))completion {
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    for (NSString *repo in skip) [seen addObject:repo.lowercaseString];
+    NSMutableArray<NSString *> *found = [NSMutableArray array];
+    NSString *prefix = [owner.lowercaseString stringByAppendingString:@"/"];
+    dispatch_group_t group = dispatch_group_create();
+    __block NSUInteger withoutDeb = 0, unchecked = 0;
+
+    for (NSDictionary *item in all) {
+        NSString *repo = [DHStore normalizedRepo:DHKind(item[@"full_name"], [NSString class]) ?: @""];
+        if (!repo || ![repo.lowercaseString hasPrefix:prefix] || [seen containsObject:repo.lowercaseString]) continue;
+        [seen addObject:repo.lowercaseString];
+        if ([DHKind(item[@"fork"], [NSNumber class]) boolValue]) continue;
+        NSURL *url = [NSURL URLWithString:
+            [NSString stringWithFormat:@"https://api.github.com/repos/%@/releases?per_page=30", repo]];
+        dispatch_group_enter(group);
+        [[self.session dataTaskWithRequest:[self requestForURL:url accept:@"application/vnd.github+json"]
+                         completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+            NSHTTPURLResponse *http = (NSHTTPURLResponse *)response;
+            NSArray *releases = !error && http.statusCode == 200 ? [self releasesInData:data] : nil;
+            if (!releases) {
+                if (!error) [self noteLimitFrom:response];
+                unchecked++;
+            } else if ([self collectFrom:releases repo:repo into:[NSMutableDictionary dictionary]]) {
+                [found addObject:repo];
+                // Luu lai luon de lan kiem tra ngay sau khong ton them luot goi.
+                NSMutableDictionary *entry = [@{@"data": data, @"time": [NSDate date]} mutableCopy];
+                NSString *etag = [http valueForHTTPHeaderField:@"ETag"];
+                if (etag) entry[@"etag"] = etag;
+                self.cache[repo] = entry;
+            } else {
+                withoutDeb++;
+            }
+            dispatch_group_leave(group);
+        }] resume];
+    }
+
+    dispatch_group_notify(group, dispatch_get_main_queue(), ^{
+        NSString *problem = nil;
+        if (unchecked) {
+            problem = [NSString stringWithFormat:@"Còn %lu repo chưa kiểm tra được. %@", (unsigned long)unchecked,
+                       [self isLimited] ? [self limitMessage] : @"Thử tìm lại sau."];
+        }
+        completion([found sortedArrayUsingSelector:@selector(caseInsensitiveCompare:)], withoutDeb, problem);
+    });
+}
+
 - (BOOL)collectFrom:(NSArray *)releases
                repo:(NSString *)repo
                into:(NSMutableDictionary<NSString *, DHPackage *> *)newest {

@@ -13,6 +13,74 @@ static NSString *const kRepos = @"repos";
     [[NSUserDefaults standardUserDefaults] setObject:repos forKey:kRepos];
 }
 
+static BOOL DHContains(NSArray<NSString *> *list, NSString *repo) {
+    for (NSString *item in list) {
+        if ([item caseInsensitiveCompare:repo] == NSOrderedSame) return YES;
+    }
+    return NO;
+}
+
++ (BOOL)addRepos:(NSArray<NSString *> *)repos {
+    NSMutableArray<NSString *> *list = [[self repos] mutableCopy];
+    NSMutableArray<NSString *> *removed = [[self removedRepos] mutableCopy];
+    NSUInteger before = list.count;
+    for (NSString *repo in repos) {
+        if (!DHContains(list, repo)) [list addObject:repo];
+        for (NSString *item in [removed copy]) {
+            if ([item caseInsensitiveCompare:repo] == NSOrderedSame) [removed removeObject:item];
+        }
+    }
+    [self setRepos:list];
+    [[NSUserDefaults standardUserDefaults] setObject:removed forKey:@"removedRepos"];
+    return list.count > before;
+}
+
++ (void)removeRepo:(NSString *)repo {
+    NSMutableArray<NSString *> *list = [[self repos] mutableCopy];
+    [list removeObject:repo];
+    [self setRepos:list];
+    if (!DHContains([self removedRepos], repo)) {
+        [[NSUserDefaults standardUserDefaults] setObject:[[self removedRepos] arrayByAddingObject:repo]
+                                                  forKey:@"removedRepos"];
+    }
+}
+
++ (NSArray<NSString *> *)removedRepos {
+    return [[NSUserDefaults standardUserDefaults] stringArrayForKey:@"removedRepos"] ?: @[];
+}
+
++ (NSString *)owner {
+    return [[NSUserDefaults standardUserDefaults] stringForKey:@"owner"]
+        ?: [[self repos].firstObject componentsSeparatedByString:@"/"].firstObject;
+}
+
++ (BOOL)setOwner:(NSString *)owner {
+    // Chap nhan ca link https://github.com/ten
+    NSString *repo = [self normalizedRepo:[[owner stringByTrimmingCharactersInSet:
+        [NSCharacterSet characterSetWithCharactersInString:@"/ \n"]] stringByAppendingString:@"/x"]];
+    if (!repo) return NO;
+    [[NSUserDefaults standardUserDefaults] setObject:[repo componentsSeparatedByString:@"/"].firstObject forKey:@"owner"];
+    return YES;
+}
+
++ (BOOL)autoScan {
+    return [[NSUserDefaults standardUserDefaults] boolForKey:@"autoScan"];
+}
+
++ (void)setAutoScan:(BOOL)on {
+    [[NSUserDefaults standardUserDefaults] setBool:on forKey:@"autoScan"];
+}
+
++ (BOOL)autoScanDue {
+    NSDate *last = [[NSUserDefaults standardUserDefaults] objectForKey:@"lastScan"];
+    if (![last isKindOfClass:[NSDate class]]) last = nil;
+    return [self autoScan] && [self owner].length && (!last || fabs(last.timeIntervalSinceNow) > 86400);
+}
+
++ (void)markScanned {
+    [[NSUserDefaults standardUserDefaults] setObject:[NSDate date] forKey:@"lastScan"];
+}
+
 + (NSString *)normalizedRepo:(NSString *)input {
     NSString *s = [input stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     for (NSString *prefix in @[@"https://", @"http://", @"www.", @"github.com/"]) {

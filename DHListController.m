@@ -9,6 +9,7 @@
 @property (nonatomic, copy) NSString *downloadingID;
 @property (nonatomic, assign) BOOL checking;
 @property (nonatomic, assign) BOOL checkAgain;
+@property (nonatomic, assign) BOOL scanning;
 @end
 
 @implementation DHListController
@@ -66,7 +67,22 @@
         if (self.checkAgain) {
             self.checkAgain = NO;
             [self check];
+        } else if ([DHStore autoScanDue]) {
+            [self autoScan];
         }
+    }];
+}
+
+// Moi ngay mot lan: tu them repo moi co deb. Repo ban da xoa thi khong them lai.
+- (void)autoScan {
+    if (self.scanning) return;
+    self.scanning = YES;
+    NSArray *skip = [[DHStore repos] arrayByAddingObjectsFromArray:[DHStore removedRepos]];
+    [[DHGitHub shared] scanOwner:[DHStore owner] skip:skip
+                      completion:^(NSArray<NSString *> *found, NSUInteger withoutDeb, NSString *error) {
+        self.scanning = NO;
+        if (!error) [DHStore markScanned];
+        if (found.count && [DHStore addRepos:found]) [self check];
     }];
 }
 

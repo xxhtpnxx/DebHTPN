@@ -26,6 +26,11 @@ typedef NS_ENUM(NSInteger, DHState) {
 - (void)checkRepos:(NSArray<NSString *> *)repos
              force:(BOOL)force
         completion:(void (^)(NSArray<DHPackage *> *packages, NSArray<NSString *> *errors))completion;
+// Tim cac repo cua owner co deb rootless trong Release, bo qua fork va cac repo trong skip.
+// found la nil neu khong lay duoc danh sach. error co the khac nil khi chi kiem tra duoc mot phan.
+- (void)scanOwner:(NSString *)owner
+             skip:(NSArray<NSString *> *)skip
+       completion:(void (^)(NSArray<NSString *> *found, NSUInteger withoutDeb, NSString *error))completion;
 - (void)download:(DHPackage *)package
       completion:(void (^)(NSURL *file, NSString *error))completion;
 @end
